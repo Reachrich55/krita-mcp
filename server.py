@@ -510,7 +510,8 @@ def krita_select(
     feather: int = 0,
 ) -> dict:
     """Create or combine a native selection. Rectangle and ellipse use a bounding box.
-    Polygon takes three or more [x, y] points. Alpha uses a layer's projected opacity.
+    Polygon takes three or more [x, y] points. Alpha uses a layer's projected alpha channel
+    after masks and before the layer's opacity slider.
     Feather is in pixels. Painting tools respect the resulting selection.
     """
     return _edit("select", **locals())
@@ -538,9 +539,11 @@ def krita_fill_selection(color: str = "#000000", layer_id: Optional[str] = None,
 
 @mcp.tool()
 def krita_selection_to_layer(layer_id: Optional[str] = None, name: Optional[str] = None,
-                             cut: bool = False) -> dict:
+                             cut: bool = False, projected: bool = False) -> dict:
     """Copy selected pixels into a new active layer above the source at the same coordinates.
-    Set cut=True to also erase the originals. A transform can then target the new layer.
+    By default copy raw RGBA 8-bit paint pixels. Set cut=True to also erase the originals.
+    Use projected=True to copy a group's composite or a layer after masks and transforms.
+    Projected copies cannot be cut. A transform can target the new layer.
     """
     return _edit("selection_to_layer", **locals())
 

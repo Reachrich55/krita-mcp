@@ -20,9 +20,10 @@ def bgra(image):
     return result.constBits().asstring(result.width() * result.height() * 4)
 
 
-def image_for(layer, rect):
+def image_for(layer, rect, *, projected=False):
     x, y, w, h = rect
-    raw = bytes(layer.pixelData(x, y, w, h))
+    read = layer.projectionPixelData if projected else layer.pixelData
+    raw = bytes(read(x, y, w, h))
     if len(raw) != w * h * 4:
         raise RuntimeError("Unexpected RGBA/U8 pixel data")
     return QImage(raw, w, h, w * 4, QImage.Format_ARGB32).copy()
@@ -52,12 +53,12 @@ def render_tile(tile, render, sel):
     return ink
 
 
-def _write(doc, layer, rect, render, opacity=1.0, erase=False):
+def _write(doc, layer, rect, render, opacity=1.0, erase=False, selection=None):
     if not 0 <= opacity <= 1:
         raise ValueError("Opacity must be between 0 and 1")
     if erase and layer.alphaLocked():
         raise ValueError("Unlock pixel alpha before erasing")
-    sel = doc.selection()
+    sel = selection if selection is not None else doc.selection()
     target = rect.intersected(selections.coverage(doc, sel))
     if target.isEmpty():
         raise ValueError("Nothing to paint inside the canvas and selection")
@@ -96,21 +97,28 @@ def solid(doc, color, layer_id=None, opacity=1.0, erase=False):
     return _write(doc, layer, area, lambda p: p.fillRect(area, color), opacity, erase)
 
 
-def selection_to_layer(doc, layer_id=None, name=None, cut=False):
+def selection_to_layer(doc, layer_id=None, name=None, cut=False, projected=False):
     """Extract selected pixels without touching the desktop clipboard."""
-    sel = selections.require(doc)
-    source = layers.get_layer(doc, layer_id, paint=True, editing=cut)
+    if cut and projected:
+        raise ValueError("Projected copies can include masks and group children. Disable cut.")
+    sel = selections.require(doc).duplicate()
+    source = layers.get_layer(doc, layer_id, paint=not projected, editing=cut)
+    if ((source.colorModel(), source.colorDepth()) != ("RGBA", "U8")
+            or (doc.colorModel(), doc.colorDepth()) != ("RGBA", "U8")):
+        raise ValueError("Extracting pixels requires an RGBA 8-bit layer and document")
     if cut and source.alphaLocked():
         raise ValueError("Unlock pixel alpha before cutting")
     parent = source.parentNode()
     layers._editable(parent)
-    area = selections.coverage(doc, sel).intersected(source.bounds())
+    area = selections.coverage(doc, sel)
+    if not projected:
+        area = area.intersected(source.bounds())
     if area.isEmpty():
         raise ValueError("The selection does not overlap this layer")
     label = layers._name(name) if name is not None else source.name() + " selection"
     layer = doc.createNode(label, "paintlayer")
     for rect in selections.tiles(area):
-        part = image_for(source, rect)
+        part = image_for(source, rect, projected=projected)
         clip(part, sel, rect)
         if not layer.setPixelData(bgra(part), *rect):
             raise RuntimeError("Could not copy selected pixels")
@@ -118,7 +126,8 @@ def selection_to_layer(doc, layer_id=None, name=None, cut=False):
         raise ValueError("Only transparent pixels were selected")
     result = layers._insert(doc, parent, layer, source, True)
     if cut:
-        solid(doc, "#ffffff", layers._layer_id(source), erase=True)
+        # Changing the active node can change the active local selection. Cut only the copy.
+        _write(doc, source, area, lambda p: p.fillRect(area, Qt.white), erase=True, selection=sel)
     return result
 
 
