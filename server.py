@@ -528,5 +528,78 @@ def krita_selection_to_layer(layer_id: Optional[str] = None, name: Optional[str]
     return _edit("selection_to_layer", **locals())
 
 
+@mcp.tool()
+def krita_list_masks(layer_id: Optional[str] = None) -> dict:
+    """List transparency, filter, selection and transform masks on one layer, top first."""
+    return _edit("list_masks", **locals())
+
+
+@mcp.tool()
+def krita_get_mask(mask_id: str, x: Optional[int] = None, y: Optional[int] = None) -> dict:
+    """Read mask properties and optionally a grayscale value at (x, y), from 0 to 255.
+    Transform masks have geometry instead of grayscale pixels. Omit x and y for them.
+    """
+    return _edit("get_mask", **locals())
+
+
+@mcp.tool()
+def krita_create_mask(
+    kind: Literal["transparency", "selection", "filter"] = "transparency",
+    layer_id: Optional[str] = None, name: Optional[str] = None,
+    source: Literal["white", "black", "selection", "alpha"] = "white",
+    effect: Optional[Literal["blur", "invert", "desaturate", "hsl"]] = None,
+    settings: Optional[dict[str, float]] = None,
+) -> dict:
+    """Attach a native mask to a layer. White reveals or applies, black hides or bypasses.
+    Use kind=selection and source=selection to save a reusable copy of the current selection.
+    Filter masks require effect. Blur takes radius 0.1..250. HSL takes hue -180..180,
+    saturation and lightness -100..100. Invert and desaturate take no settings.
+    Use krita_transform_layer to create an editable transform mask.
+    """
+    return _edit("create_mask", **locals())
+
+
+@mcp.tool()
+def krita_update_mask(
+    mask_id: str, name: Optional[str] = None, visible: Optional[bool] = None,
+    locked: Optional[bool] = None,
+    effect: Optional[Literal["blur", "invert", "desaturate", "hsl"]] = None,
+    settings: Optional[dict[str, float]] = None,
+) -> dict:
+    """Rename, lock, unlock or toggle a mask. Set effect to replace the filter configuration.
+    Use the same effect and settings keys as krita_create_mask. Pixel coverage is preserved.
+    """
+    return _edit("update_mask", **locals())
+
+
+@mcp.tool()
+def krita_edit_mask(
+    mask_id: str, operation: Literal["fill", "invert", "brush", "replace_from_selection"],
+    value: int = 255, points: Optional[list[list[float]]] = None, size: float = 20,
+    hardness: float = 0.5, opacity: float = 1.0, respect_selection: bool = True,
+) -> dict:
+    """Paint a transparency, selection or filter mask with gray values 0..255.
+    Brush takes [x,y] points, diameter in pixels and hardness 0..1. Opacity is 0..1.
+    Fill, invert and brush respect the current selection by default. Set respect_selection
+    to false to ignore it. Replace_from_selection replaces coverage across the whole canvas.
+    """
+    return _edit("edit_mask", **locals())
+
+
+@mcp.tool()
+def krita_mask_to_selection(
+    mask_id: str, mode: Literal["replace", "add", "subtract", "intersect", "xor"] = "replace",
+    invert: bool = False,
+) -> dict:
+    """Load a grayscale mask as the active selection, preserving soft edges."""
+    return _edit("mask_to_selection", **locals())
+
+
+@mcp.tool()
+def krita_delete_mask(mask_id: str) -> dict:
+    """Remove one mask by ID. The parent layer and its original pixels are kept."""
+    return _edit("delete_mask", **locals())
+
+
 if __name__ == "__main__":
     mcp.run()

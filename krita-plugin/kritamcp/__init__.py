@@ -9,6 +9,7 @@ from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import QApplication
 
 from . import layers
+from . import masks
 from . import raster
 from . import selections
 from .bridge import Bridge, OUTPUT
@@ -30,6 +31,13 @@ DOCUMENT_TOOLS = {
     "modify_selection": selections.modify_selection,
     "fill_selection": raster.fill_selection,
     "selection_to_layer": raster.selection_to_layer,
+    "list_masks": masks.list_masks,
+    "get_mask": masks.get_mask,
+    "create_mask": masks.create_mask,
+    "update_mask": masks.update_mask,
+    "edit_mask": masks.edit_mask,
+    "mask_to_selection": masks.mask_to_selection,
+    "delete_mask": masks.delete_mask,
 }
 
 

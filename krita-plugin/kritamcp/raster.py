@@ -37,6 +37,21 @@ def clip(image, sel, rect):
         image.setAlphaChannel(QImage(data, w, h, w, QImage.Format_Grayscale8))
 
 
+def render_tile(tile, render, sel):
+    x, y, w, h = tile
+    ink = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+    ink.fill(0)
+    painter = QPainter(ink)
+    try:
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.translate(-x, -y)
+        render(painter)
+    finally:
+        painter.end()
+    clip(ink, sel, tile)
+    return ink
+
+
 def _write(doc, layer, rect, render, opacity=1.0, erase=False):
     if not 0 <= opacity <= 1:
         raise ValueError("Opacity must be between 0 and 1")
@@ -49,17 +64,7 @@ def _write(doc, layer, rect, render, opacity=1.0, erase=False):
     written = False
     try:
         for tile in selections.tiles(target):
-            x, y, w, h = tile
-            ink = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
-            ink.fill(0)
-            painter = QPainter(ink)
-            try:
-                painter.setRenderHint(QPainter.Antialiasing)
-                painter.translate(-x, -y)
-                render(painter)
-            finally:
-                painter.end()
-            clip(ink, sel, tile)
+            ink = render_tile(tile, render, sel)
             destination = image_for(layer, tile)
             painter = QPainter(destination)
             if erase:
@@ -151,8 +156,7 @@ def draw_shape(doc, color, shape, x, y, width=100, height=100, fill=True, stroke
     return _write(doc, layer, area, render, opacity)
 
 
-def stroke(doc, color, points, size=20, hardness=0.5, pressure=1.0, opacity=1.0, layer_id=None):
-    layer = layers.get_layer(doc, layer_id, editing=True, paint=True)
+def brush(points, color, size, hardness, pressure=1.0):
     if not 0 < pressure <= 1 or not 0 <= hardness <= 1 or not 0 < size <= 4096:
         raise ValueError("Use positive size up to 4096 and pressure and hardness in [0, 1]")
     path = selections.points_to_polygon(points)
@@ -161,6 +165,7 @@ def stroke(doc, color, points, size=20, hardness=0.5, pressure=1.0, opacity=1.0,
     pad = math.ceil(radius) + 1
     area = path.boundingRect().adjusted(-pad, -pad, pad, pad).toAlignedRect()
     line_pen = pen(ink, radius * 2)
+
     # Concentric paths keep brush falloff independent of the number of input points.
     def render(painter):
         painter.setBrush(Qt.NoBrush)
@@ -174,4 +179,10 @@ def stroke(doc, color, points, size=20, hardness=0.5, pressure=1.0, opacity=1.0,
             else:
                 painter.drawPolyline(path)
 
+    return area, render
+
+
+def stroke(doc, color, points, size=20, hardness=0.5, pressure=1.0, opacity=1.0, layer_id=None):
+    layer = layers.get_layer(doc, layer_id, editing=True, paint=True)
+    area, render = brush(points, color, size, hardness, pressure)
     return _write(doc, layer, area, render, opacity * pressure)
