@@ -7,10 +7,11 @@ communicating with a Krita plugin via HTTP.
 """
 
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 import httpx
 import json
 import os
-from typing import Optional
+from typing import Literal, Optional
 
 # Configuration
 KRITA_URL = os.environ.get("KRITA_URL", "http://127.0.0.1:5678").rstrip("/")
@@ -339,14 +340,15 @@ def krita_open_file(path: str) -> str:
 
 
 @mcp.tool()
-def krita_list_layers(group_id: Optional[str] = None) -> str:
+def krita_list_layers(group_id: Optional[str] = None, recursive: bool = False) -> str:
     """
     List layers from top to bottom, including their IDs, names and types.
 
     Args:
         group_id: ID of a grouplayer to inspect. Omit for top-level layers.
+        recursive: Include nested group children. Bounds are [x, y, width, height].
     """
-    result = send_command("list_layers", {"group_id": group_id})
+    result = send_command("list_layers", {"group_id": group_id, "recursive": recursive})
     if "error" in result:
         return f"Error: {result['error']}"
     return json.dumps(result["layers"], ensure_ascii=False)
@@ -404,6 +406,73 @@ def krita_reorder_layers(layer_ids: list[str], group_id: Optional[str] = None) -
     restore = {"layer_ids": previous, "group_id": group_id}
     return (f"Reordered {len(layer_ids)} layers. "
             f"To restore, call krita_reorder_layers with {json.dumps(restore)}")
+
+
+def _edit(action, **params):
+    """Return structured tool data, including IDs suitable for the next call."""
+    result = send_command(action, {k: v for k, v in params.items() if v is not None})
+    if "error" in result:
+        raise ToolError(result["error"])
+    return result
+
+
+@mcp.tool()
+def krita_document_info() -> dict:
+    """Inspect the active document, size, color space, active node and supported blend modes."""
+    return _edit("document_info")
+
+
+@mcp.tool()
+def krita_create_layer(name: str, kind: Literal["paint", "group", "vector"] = "paint",
+                       group_id: Optional[str] = None, activate: bool = True) -> dict:
+    """Create a layer at the top of a group or the document root and return its ID.
+    Create a paint layer for pixel drawing. Use a group ID to nest layers.
+    """
+    return _edit("create_layer", **locals())
+
+
+@mcp.tool()
+def krita_set_active_layer(layer_id: str) -> dict:
+    """Select a layer by its ID from krita_list_layers for subsequent painting."""
+    return _edit("set_active_layer", **locals())
+
+
+@mcp.tool()
+def krita_update_layer(layer_id: str, name: Optional[str] = None, visible: Optional[bool] = None,
+                       opacity: Optional[float] = None, blend_mode: Optional[str] = None,
+                       locked: Optional[bool] = None, alpha_locked: Optional[bool] = None,
+                       inherit_alpha: Optional[bool] = None) -> dict:
+    """Change only specified properties. Opacity ranges from 0 to 1.
+    Use krita_document_info for blend modes. Alpha locking is for paint layers.
+    """
+    return _edit("update_layer", **locals())
+
+
+@mcp.tool()
+def krita_duplicate_layer(layer_id: str, name: Optional[str] = None,
+                          activate: bool = True) -> dict:
+    """Duplicate a layer and its children directly above the original."""
+    return _edit("duplicate_layer", **locals())
+
+
+@mcp.tool()
+def krita_move_layer(layer_id: str, index: int, group_id: Optional[str] = None) -> dict:
+    """Move a layer to a final zero-based position (0 = top) in a group or at root.
+    Omitting group_id targets the document root. Returns arguments to restore the move.
+    """
+    return _edit("move_layer", **locals())
+
+
+@mcp.tool()
+def krita_merge_down(layer_id: str) -> dict:
+    """Merge two adjacent visible paint layers into one and return the resulting layer."""
+    return _edit("merge_down", **locals())
+
+
+@mcp.tool()
+def krita_delete_layer(layer_id: str) -> dict:
+    """Remove a layer and all its descendants. Requires an explicit layer ID."""
+    return _edit("delete_layer", **locals())
 
 
 if __name__ == "__main__":

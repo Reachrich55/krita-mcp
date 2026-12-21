@@ -15,6 +15,14 @@ DOCUMENT_TOOLS = {
     "list_layers": layers.list_layers,
     "import_layer": layers.import_layer,
     "reorder_layers": layers.reorder_layers,
+    "document_info": layers.document_info,
+    "create_layer": layers.create_layer,
+    "set_active_layer": layers.set_active_layer,
+    "update_layer": layers.update_layer,
+    "duplicate_layer": layers.duplicate_layer,
+    "delete_layer": layers.delete_layer,
+    "merge_down": layers.merge_down,
+    "move_layer": layers.move_layer,
 }
 
 
