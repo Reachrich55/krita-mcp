@@ -1,232 +1,96 @@
-"""
-Krita MCP Bridge - HTTP server for external paint commands in Krita
-Allows Claude (or any MCP client) to paint by sending commands to this plugin.
-"""
+"""Krita MCP extension. Only the commands registered below are exposed."""
 
-from krita import *
-from PyQt5.QtCore import QTimer, QThread, pyqtSignal, QPointF, QRectF
-from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import QMessageBox
-import json
-import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
 import os
+from pathlib import Path
+
+from krita import Extension, InfoObject, Krita, ManagedColor
+from PyQt5.QtCore import QTimer
+from PyQt5.QtGui import QColor
+from PyQt5.QtWidgets import QApplication
 
 from . import layers
+from .bridge import Bridge, OUTPUT
 
-# Configuration - customize these as needed
-SERVER_PORT = 5678
-CANVAS_OUTPUT_DIR = os.path.expanduser("~/krita-mcp-output")
-
-class CommandQueue:
-    """Thread-safe command queue for passing commands from HTTP thread to main thread."""
-    def __init__(self):
-        self.queue = []
-        self.results = {}
-        self.lock = threading.Lock()
-        self.result_event = threading.Event()
-
-    def push(self, command_id, command):
-        with self.lock:
-            self.queue.append((command_id, command))
-
-    def pop(self):
-        with self.lock:
-            if self.queue:
-                return self.queue.pop(0)
-            return None
-
-    def set_result(self, command_id, result):
-        with self.lock:
-            self.results[command_id] = result
-        self.result_event.set()
-
-    def get_result(self, command_id, timeout=120):
-        """Wait for result with timeout.
-
-        The default timeout of 120s is important — canvas export and save
-        operations can take a long time on large canvases. The original 30s
-        default caused frequent timeouts. The MCP server's send_command()
-        timeout must match or exceed this value.
-        """
-        start = threading.Event()
-        for _ in range(int(timeout * 10)):  # Check every 100ms
-            with self.lock:
-                if command_id in self.results:
-                    result = self.results.pop(command_id)
-                    return result
-            self.result_event.wait(0.1)
-            self.result_event.clear()
-        return {"error": "Timeout waiting for command execution"}
-
-# Global command queue
-command_queue = CommandQueue()
-command_counter = 0
-
-class PaintRequestHandler(BaseHTTPRequestHandler):
-    """HTTP request handler for paint commands."""
-
-    def log_message(self, format, *args):
-        # Suppress HTTP logging
-        pass
-
-    def send_json_response(self, data, status=200):
-        self.send_response(status)
-        self.send_header('Content-Type', 'application/json')
-        self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
-
-    def do_GET(self):
-        """Handle GET requests - mainly for health check."""
-        parsed = urlparse(self.path)
-
-        if parsed.path == '/health':
-            self.send_json_response({"status": "ok", "plugin": "kritamcp"})
-        elif parsed.path == '/info':
-            self.send_json_response({
-                "status": "ok",
-                "canvas_dir": CANVAS_OUTPUT_DIR,
-                "commands": [
-                    "new_canvas", "set_color", "set_brush", "stroke",
-                    "fill", "draw_shape", "get_canvas", "undo", "redo",
-                    "clear", "save", "get_color_at", "list_brushes",
-                    "list_layers", "import_layer", "reorder_layers"
-                ]
-            })
-        else:
-            self.send_json_response({"error": "Unknown endpoint"}, 404)
-
-    def do_POST(self):
-        """Handle POST requests - paint commands."""
-        global command_counter
-
-        content_length = int(self.headers.get('Content-Length', 0))
-        body = self.rfile.read(content_length).decode('utf-8')
-
-        try:
-            command = json.loads(body)
-        except json.JSONDecodeError:
-            self.send_json_response({"error": "Invalid JSON"}, 400)
-            return
-
-        # Assign command ID and queue it
-        command_counter += 1
-        command_id = command_counter
-        command_queue.push(command_id, command)
-
-        # Wait for result from main thread
-        result = command_queue.get_result(command_id)
-
-        if "error" in result:
-            self.send_json_response(result, 500)
-        else:
-            self.send_json_response(result)
-
-
-class ServerThread(QThread):
-    """Thread to run HTTP server without blocking Krita UI."""
-
-    def __init__(self, port):
-        super().__init__()
-        self.port = port
-        self.server = None
-
-    def run(self):
-        self.server = HTTPServer(('localhost', self.port), PaintRequestHandler)
-        self.server.serve_forever()
-
-    def stop(self):
-        if self.server:
-            self.server.shutdown()
+DOCUMENT_TOOLS = {
+    "list_layers": layers.list_layers,
+    "import_layer": layers.import_layer,
+    "reorder_layers": layers.reorder_layers,
+}
 
 
 class KritaMCPExtension(Extension):
-    """Main Krita extension class."""
-
     def __init__(self, parent):
         super().__init__(parent)
-        self.server_thread = None
+        self.bridge = None
         self.timer = None
+        self.busy = False
         self.current_brush_size = 20
         self.current_opacity = 1.0
+        self.commands = {
+            "new_canvas": self.cmd_new_canvas,
+            "set_color": self.cmd_set_color,
+            "set_brush": self.cmd_set_brush,
+            "stroke": self.cmd_stroke,
+            "fill": self.cmd_fill,
+            "draw_shape": self.cmd_draw_shape,
+            "get_canvas": self.cmd_get_canvas,
+            "undo": self.cmd_undo,
+            "redo": self.cmd_redo,
+            "clear": self.cmd_clear,
+            "save": self.cmd_save,
+            "get_color_at": self.cmd_get_color_at,
+            "list_brushes": self.cmd_list_brushes,
+            "open_file": self.cmd_open_file,
+        }
 
     def setup(self):
-        """Called when extension is loaded."""
         pass
 
     def createActions(self, window):
-        """Called when a new window is created."""
-        # Ensure output directory exists
-        os.makedirs(CANVAS_OUTPUT_DIR, exist_ok=True)
+        if self.bridge is not None:
+            return
+        try:
+            self.bridge = Bridge(self.commands.keys() | DOCUMENT_TOOLS.keys())
+        except OSError as exc:
+            print(f"[KritaMCP] Cannot start the local bridge: {exc}")
+            return
+        self.bridge.start()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.process_commands)
+        self.timer.start(20)
+        QApplication.instance().aboutToQuit.connect(self.stop)
 
-        # Start HTTP server
-        if self.server_thread is None:
-            self.server_thread = ServerThread(SERVER_PORT)
-            self.server_thread.start()
-            print(f"[KritaMCP] HTTP server started on port {SERVER_PORT}")
-
-        # Start timer to process command queue
-        if self.timer is None:
-            self.timer = QTimer()
-            self.timer.timeout.connect(self.process_commands)
-            self.timer.start(50)  # Check every 50ms
+    def stop(self):
+        if self.timer:
+            self.timer.stop()
+        if self.bridge:
+            self.bridge.stop()
 
     def process_commands(self):
-        """Process commands from queue in main thread."""
-        item = command_queue.pop()
-        if item is None:
+        # Krita may process Qt events while opening or saving files.
+        if self.busy:
             return
-
-        command_id, command = item
-        result = self.execute_command(command)
-        command_queue.set_result(command_id, result)
+        self.busy = True
+        try:
+            self.bridge.process(self.execute_command)
+        finally:
+            self.busy = False
 
     def execute_command(self, command):
-        """Execute a paint command and return result."""
         try:
-            action = command.get("action")
+            action = command["action"]
             params = command.get("params", {})
-
-            if action == "new_canvas":
-                return self.cmd_new_canvas(params)
-            elif action == "set_color":
-                return self.cmd_set_color(params)
-            elif action == "set_brush":
-                return self.cmd_set_brush(params)
-            elif action == "stroke":
-                return self.cmd_stroke(params)
-            elif action == "fill":
-                return self.cmd_fill(params)
-            elif action == "draw_shape":
-                return self.cmd_draw_shape(params)
-            elif action == "get_canvas":
-                return self.cmd_get_canvas(params)
-            elif action == "undo":
-                return self.cmd_undo(params)
-            elif action == "redo":
-                return self.cmd_redo(params)
-            elif action == "clear":
-                return self.cmd_clear(params)
-            elif action == "save":
-                return self.cmd_save(params)
-            elif action == "get_color_at":
-                return self.cmd_get_color_at(params)
-            elif action == "list_brushes":
-                return self.cmd_list_brushes(params)
-            elif action == "open_file":
-                return self.cmd_open_file(params)
-            elif action == "list_layers":
-                return layers.list_layers(self.get_active_document(), **params)
-            elif action == "import_layer":
-                return layers.import_layer(self.get_active_document(), **params)
-            elif action == "reorder_layers":
-                return layers.reorder_layers(self.get_active_document(), **params)
-            else:
-                return {"error": f"Unknown action: {action}"}
-
-        except Exception as e:
-            return {"error": str(e)}
+            if action in self.commands:
+                return self.commands[action](params)
+            if action in DOCUMENT_TOOLS:
+                doc = self.get_active_document()
+                if not doc:
+                    return {"error": "No active document"}
+                doc.waitForDone()
+                return DOCUMENT_TOOLS[action](doc, **params)
+            return {"error": f"Unknown action: {action}"}
+        except Exception as exc:
+            return {"error": str(exc) or type(exc).__name__}
 
     def get_active_document(self):
         """Get active document or return None."""
@@ -268,13 +132,14 @@ class KritaMCPExtension(Extension):
         root = doc.rootNode()
         layer = doc.createNode("paint", "paintlayer")
         root.addChildNode(layer, None)
+        doc.setActiveNode(layer)
 
         # Fill background using pixel data
         color = QColor(bg_color)
         r, g, b = color.red(), color.green(), color.blue()
 
         # Create pixel data for entire canvas (BGRA format)
-        pixel_data = bytes([b, g, r, 255] * (width * height))
+        pixel_data = bytes([b, g, r, 255]) * (width * height)
         layer.setPixelData(pixel_data, 0, 0, width, height)
 
         doc.refreshProjection()
@@ -574,7 +439,7 @@ class KritaMCPExtension(Extension):
             h = y2 - y1
 
             if w > 0 and h > 0:
-                pixel_data = bytes([b, g, r, 255] * (w * h))
+                pixel_data = bytes([b, g, r, 255]) * (w * h)
                 layer.setPixelData(pixel_data, x1, y1, w, h)
         elif shape == "ellipse" and fill:
             # Draw filled ellipse using pixel data
@@ -615,25 +480,13 @@ class KritaMCPExtension(Extension):
         return {"status": "ok", "shape": shape}
 
     def cmd_get_canvas(self, params):
-        """Export current canvas to file and return path."""
         filename = params.get("filename", "canvas.png")
-
-        doc = self.get_active_document()
-        if not doc:
-            return {"error": "No active document"}
-
-        # Ensure filename has extension
-        if not filename.endswith('.png'):
-            filename += '.png'
-
-        filepath = os.path.join(CANVAS_OUTPUT_DIR, filename)
-
-        # Export image (batch mode suppresses export dialog)
-        doc.setBatchmode(True)
-        doc.exportImage(filepath, InfoObject())
-        doc.setBatchmode(False)
-
-        return {"status": "ok", "path": filepath}
+        if not filename or Path(filename).name != filename or filename in (".", ".."):
+            return {"error": "Use a filename only. For an absolute path use krita_save."}
+        if not filename.lower().endswith(".png"):
+            filename += ".png"
+        OUTPUT.mkdir(parents=True, exist_ok=True)
+        return self.cmd_save({"path": str(OUTPUT / filename)})
 
     def cmd_undo(self, params):
         """Undo last action."""
@@ -671,7 +524,7 @@ class KritaMCPExtension(Extension):
         r, g, b = color.red(), color.green(), color.blue()
 
         # Fill entire layer with color
-        pixel_data = bytes([b, g, r, 255] * (width * height))
+        pixel_data = bytes([b, g, r, 255]) * (width * height)
         layer.setPixelData(pixel_data, 0, 0, width, height)
 
         doc.refreshProjection()
@@ -688,11 +541,15 @@ class KritaMCPExtension(Extension):
         if not doc:
             return {"error": "No active document"}
 
-        # Batch mode suppresses export dialog
-        doc.setBatchmode(True)
-        doc.exportImage(filepath, InfoObject())
-        doc.setBatchmode(False)
-
+        batch = doc.batchmode()
+        try:
+            doc.setBatchmode(True)
+            doc.waitForDone()
+            if not doc.exportImage(Path(filepath).as_posix(), InfoObject()):
+                return {"error": f"Export failed: {filepath}"}
+            doc.waitForDone()
+        finally:
+            doc.setBatchmode(batch)
         return {"status": "ok", "path": filepath}
 
     def cmd_get_color_at(self, params):
@@ -706,7 +563,7 @@ class KritaMCPExtension(Extension):
 
         # Get projection pixel data at point
         layer = doc.rootNode()
-        pixel_data = layer.projectionPixelData(x, y, 1, 1)
+        pixel_data = bytes(layer.projectionPixelData(x, y, 1, 1))
 
         if len(pixel_data) >= 4:
             # RGBA

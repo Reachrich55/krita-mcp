@@ -13,23 +13,31 @@ import os
 from typing import Optional
 
 # Configuration
-KRITA_URL = os.environ.get("KRITA_URL", "http://localhost:5678")
+KRITA_URL = os.environ.get("KRITA_URL", "http://127.0.0.1:5678").rstrip("/")
+_token = os.environ.get("KRITA_MCP_TOKEN")
+client = httpx.Client(
+    trust_env=False,
+    headers={"Authorization": f"Bearer {_token}"} if _token else {},
+)
 
 mcp = FastMCP("krita-mcp")
 
 
-def send_command(action: str, params: dict = None, timeout: float = 30.0) -> dict:
+def send_command(action: str, params: dict = None, timeout: float = 125.0) -> dict:
     """Send command to Krita plugin and return result."""
     if params is None:
         params = {}
 
     try:
-        response = httpx.post(
+        response = client.post(
             KRITA_URL,
             json={"action": action, "params": params},
             timeout=timeout
         )
-        return response.json()
+        data = response.json()
+        if not isinstance(data, dict):
+            return {"error": "Unexpected response from the Krita bridge"}
+        return data
     except httpx.ConnectError:
         return {"error": "Cannot connect to Krita. Is Krita running with the MCP plugin enabled?"}
     except Exception as e:
@@ -40,10 +48,12 @@ def send_command(action: str, params: dict = None, timeout: float = 30.0) -> dic
 def krita_health() -> str:
     """Check if Krita is running and the MCP plugin is active."""
     try:
-        response = httpx.get(f"{KRITA_URL}/health", timeout=5.0)
+        response = client.get(f"{KRITA_URL}/health", timeout=5.0)
         data = response.json()
-        return f"Krita is running. Plugin: {data.get('plugin', 'unknown')}"
-    except:
+        if "error" in data:
+            return f"Error: {data['error']}"
+        return f"Krita is running. Plugin: {data.get('plugin', 'unknown')} {data.get('version', '')}".strip()
+    except (httpx.HTTPError, ValueError):
         return "Cannot connect to Krita. Make sure Krita is running with the MCP plugin enabled."
 
 
@@ -215,7 +225,7 @@ def krita_get_canvas(filename: str = "canvas.png") -> str:
         filename: Output filename (saved to configured output directory)
     """
     # Extended timeout — canvas export can take a while on large canvases
-    result = send_command("get_canvas", {"filename": filename}, timeout=120.0)
+    result = send_command("get_canvas", {"filename": filename}, timeout=125.0)
 
     if "error" in result:
         return f"Error: {result['error']}"
@@ -268,7 +278,7 @@ def krita_save(path: str) -> str:
         path: Full file path to save to (e.g., "C:/art/my_painting.png")
     """
     # Extended timeout — saving large files can take a while
-    result = send_command("save", {"path": path}, timeout=120.0)
+    result = send_command("save", {"path": path}, timeout=125.0)
 
     if "error" in result:
         return f"Error: {result['error']}"
@@ -320,7 +330,7 @@ def krita_open_file(path: str) -> str:
     Args:
         path: Full file path to open (e.g., "C:/art/my_painting.kra")
     """
-    result = send_command("open_file", {"path": path}, timeout=30.0)
+    result = send_command("open_file", {"path": path}, timeout=125.0)
 
     if "error" in result:
         return f"Error: {result['error']}"
@@ -363,7 +373,7 @@ def krita_import_layer(
     """
     result = send_command("import_layer", {
         "path": path, "name": name, "x": x, "y": y, "group_id": group_id
-    }, timeout=120.0)
+    }, timeout=125.0)
     if "error" in result:
         return f"Error: {result['error']}"
     return (f"Imported layer {result['name']} (ID: {result['id']}, "
@@ -385,7 +395,7 @@ def krita_reorder_layers(layer_ids: list[str], group_id: Optional[str] = None) -
     result = send_command("reorder_layers", {
         "layer_ids": layer_ids,
         "group_id": group_id
-    }, timeout=120.0)
+    }, timeout=125.0)
     if "error" in result:
         return f"Error: {result['error']}"
     previous = result["previous_layer_ids"]
