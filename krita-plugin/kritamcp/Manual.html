@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Krita MCP Bridge 使用手册</title>
+<style>
+body { max-width: 50em; margin: 1.5em auto; padding: 0 1em; font: 16px/1.7 sans-serif; }
+h1, h2 { line-height: 1.35; }
+h2 { margin-top: 1.6em; }
+pre, code { font-family: monospace; }
+pre { padding: 0.7em; border-left: 3px solid #459ca4; white-space: pre-wrap; }
+li { margin: 0.4em 0; }
+</style>
+</head>
+<body>
+<h1>Krita MCP Bridge</h1>
+<p>版本 1.0.0 · 40 个工具 · 已在 Windows 和 Krita 5.3.5 上验证</p>
+<p>启动 Krita 并启用插件后，在 MCP 客户端调用 <code>krita_health</code>。首次安装或升级后，请重新连接 MCP 服务，让客户端重新读取工具列表。</p>
+<h2>先定位文档和图层</h2>
+<p>调用 <code>krita_document_info</code> 确认活动文档、颜色模式和当前节点，再用 <code>krita_list_layers</code> 获取图层 ID。图层名称可能重复。下文的 L、G、T、M 代表工具返回的实际 ID。坐标以画布左上角为原点，向右和向下为正方向。</p>
+<pre>krita_list_layers  {"recursive":true}
+krita_create_layer  {"name":"人物","kind":"group"}
+krita_create_layer  {"name":"上色","group_id":"G"}
+krita_update_layer  {"layer_id":"L","opacity":0.8,"blend_mode":"multiply"}</pre>
+<p><code>krita_move_layer</code> 用于改变图层所在组和堆叠位置，<code>index</code> 从 0 开始，0 表示最上层。省略 <code>group_id</code> 会移到文档顶层。移动画面内容请用下面的自由变换工具。</p>
+<h2>把选中的内容放到独立图层</h2>
+<pre>krita_select  {"shape":"ellipse","x":80,"y":40,"width":240,"height":160,"feather":3}
+krita_selection_to_layer  {"layer_id":"L","name":"局部副本"}
+krita_modify_selection  {"operation":"clear"}</pre>
+<p>默认复制原图层像素，源图层保持原样。<code>cut=true</code> 会擦除源图层所选区域。要复制已经应用蒙版或变换的画面，或复制组内合成结果，请使用 <code>projected=true</code>。此模式只允许复制。可以用 <code>krita_get_selection</code> 在指定坐标读取 0 至 255 的选中程度。</p>
+<p>选区形状支持 <code>rectangle</code>、<code>ellipse</code>、<code>polygon</code>、<code>alpha</code> 和 <code>all</code>。组合模式支持 <code>replace</code>、<code>add</code>、<code>subtract</code>、<code>intersect</code> 和 <code>xor</code>。还可以反选、移动、扩张、收缩、平滑、羽化或提取边界。如果运算结果为空，原选区会保留。</p>
+<h2>自由变换与四点透视</h2>
+<p>将 L 换成要变换的图层 ID。首次调用会创建变换蒙版，返回的 <code>id</code> 是该蒙版的 ID。以下第二次调用使用 T 替换第一次的变换。</p>
+<pre>krita_transform_layer  {"layer_id":"L","dx":30,"dy":-10,"scale_x":0.8,"scale_y":0.8,"rotation":15}
+krita_transform_layer  {"mask_id":"T","corners":[[80,40],[330,60],[300,230],[50,210]]}
+krita_update_mask  {"mask_id":"T","visible":false}</pre>
+<p>正角度顺时针旋转，负缩放可翻转。默认围绕原图层内容中心变换，也能指定 <code>pivot_x</code>、<code>pivot_y</code>。<code>shear_x</code> 和 <code>shear_y</code> 是错切系数。透视坐标依次对应左上、右上、右下、左下四角，须构成凸四边形。更新使用完整的绝对参数，未指定的项恢复默认值。想保留已有设置，先用 <code>krita_get_mask</code> 读取 <code>parameters</code>，修改后连同 <code>mask_id</code> 一起传回。</p>
+<h2>保存选区与编辑蒙版</h2>
+<pre>krita_select  {"shape":"alpha","layer_id":"L"}
+krita_create_mask  {"layer_id":"L","kind":"selection","source":"selection","name":"轮廓"}
+krita_modify_selection  {"operation":"clear"}
+krita_mask_to_selection  {"mask_id":"M"}</pre>
+<p>用 <code>krita_list_masks</code> 查询指定图层上的蒙版。透明度蒙版中黑色隐藏、白色显示，灰度决定可见程度。滤镜蒙版使用相同的灰度控制作用强度。选区蒙版可以重复载入。</p>
+<pre>krita_create_mask  {"layer_id":"L","kind":"transparency","source":"white"}
+krita_native_stroke  {"mask_id":"M","color":"#000000","points":[[35,50],[95,110]],"size":24}
+krita_edit_mask  {"mask_id":"M","operation":"fill","value":128,"respect_selection":false}
+krita_create_mask  {"layer_id":"L","kind":"filter","effect":"blur","settings":{"radius":5}}</pre>
+<p>使用 <code>krita_edit_mask</code> 填充、反相或绘制时，默认受活动选区约束。设置 <code>respect_selection=false</code> 可以忽略选区。<code>replace_from_selection</code> 会用选区覆盖整个画布范围内的蒙版。滤镜支持高斯模糊、反相、去色和 HSL 调整。</p>
+<h2>绘制与恢复</h2>
+<ul>
+<li><code>krita_set_brush</code> 选择笔刷。<code>krita_native_stroke</code> 使用当前 Krita 笔刷，在绘画图层或灰度蒙版上绘制，并写入 Krita 撤销历史。</li>
+<li>直接像素绘制、选区提取和填充要求 8 位 RGBA。按透明度创建选区也支持 16 位 RGB 和灰度图像。保护透明度后不能擦除像素。</li>
+<li>直接写入像素、编辑灰度蒙版和图层排序没有对应的独立撤销步骤。<code>krita_undo</code> 可能撤销更早的操作。排序或移动后可使用返回的还原参数。重要操作前建议复制图层或另存一份工程。</li>
+<li><code>krita_save</code> 使用本机绝对路径。指定新的 <code>.kra</code> 文件名可保留图层和蒙版。<code>krita_get_canvas</code> 只导出合成 PNG。</li>
+</ul>
+</body>
+</html>
