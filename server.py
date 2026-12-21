@@ -131,12 +131,16 @@ def krita_set_brush(
 
 
 @mcp.tool()
-def krita_stroke(points: list[list[int]], pressure: float = 1.0) -> str:
+def krita_stroke(points: list[list[int]], pressure: float = 1.0, layer_id: Optional[str] = None,
+                 color: Optional[str] = None, hardness: float = 0.5) -> str:
     """
     Paint a stroke through a series of points.
 
     Args:
         points: List of [x, y] coordinate pairs, e.g., [[100, 100], [150, 120], [200, 150]]
+        layer_id: Optional target paint layer ID. Defaults to the active layer.
+        color: Optional hex color override.
+        hardness: Edge hardness (0 soft, 1 sharp).
         pressure: Brush pressure (0.0 to 1.0, affects stroke thickness/opacity)
     """
     if len(points) < 2:
@@ -144,7 +148,7 @@ def krita_stroke(points: list[list[int]], pressure: float = 1.0) -> str:
 
     result = send_command("stroke", {
         "points": points,
-        "pressure": pressure
+        "pressure": pressure, "color": color, "layer_id": layer_id, "hardness": hardness
     })
 
     if "error" in result:
@@ -153,7 +157,8 @@ def krita_stroke(points: list[list[int]], pressure: float = 1.0) -> str:
 
 
 @mcp.tool()
-def krita_fill(x: int, y: int, radius: int = 50) -> str:
+def krita_fill(x: int, y: int, radius: int = 50, layer_id: Optional[str] = None,
+               color: Optional[str] = None) -> str:
     """
     Fill an area with current color (paints a filled circle at the point).
 
@@ -161,8 +166,10 @@ def krita_fill(x: int, y: int, radius: int = 50) -> str:
         x: X coordinate
         y: Y coordinate
         radius: Fill radius in pixels
+        layer_id: Optional target paint layer ID.
+        color: Optional hex color override.
     """
-    result = send_command("fill", {"x": x, "y": y, "radius": radius})
+    result = send_command("fill", locals())
 
     if "error" in result:
         return f"Error: {result['error']}"
@@ -179,7 +186,11 @@ def krita_draw_shape(
     fill: bool = True,
     stroke: bool = False,
     x2: Optional[int] = None,
-    y2: Optional[int] = None
+    y2: Optional[int] = None,
+    layer_id: Optional[str] = None,
+    color: Optional[str] = None,
+    line_width: float = 2,
+    opacity: float = 1.0
 ) -> str:
     """
     Draw a shape on the canvas.
@@ -194,22 +205,12 @@ def krita_draw_shape(
         stroke: Whether to draw outline
         x2: End X for lines (optional)
         y2: End Y for lines (optional)
+        layer_id: Optional target paint layer ID.
+        color: Optional hex color override.
+        line_width: Stroke width in pixels.
+        opacity: Opacity from 0 to 1.
     """
-    params = {
-        "shape": shape,
-        "x": x,
-        "y": y,
-        "width": width,
-        "height": height,
-        "fill": fill,
-        "stroke": stroke
-    }
-    if x2 is not None:
-        params["x2"] = x2
-    if y2 is not None:
-        params["y2"] = y2
-
-    result = send_command("draw_shape", params)
+    result = send_command("draw_shape", locals())
 
     if "error" in result:
         return f"Error: {result['error']}"
@@ -256,18 +257,19 @@ def krita_redo() -> str:
 
 
 @mcp.tool()
-def krita_clear(color: str = "#1a1a2e") -> str:
+def krita_clear(color: str = "#1a1a2e", layer_id: Optional[str] = None) -> str:
     """
-    Clear the canvas to a solid color.
+    Fill the target paint layer with a solid color, respecting the selection.
 
     Args:
         color: Color to fill canvas with (default dark blue)
+        layer_id: Target paint layer ID. Defaults to active.
     """
-    result = send_command("clear", {"color": color})
+    result = send_command("clear", locals())
 
     if "error" in result:
         return f"Error: {result['error']}"
-    return f"Canvas cleared to {color}"
+    return f"Paint area filled with {color}"
 
 
 @mcp.tool()
@@ -287,19 +289,20 @@ def krita_save(path: str) -> str:
 
 
 @mcp.tool()
-def krita_get_color_at(x: int, y: int) -> str:
+def krita_get_color_at(x: int, y: int, layer_id: Optional[str] = None) -> str:
     """
     Sample the color at a specific pixel (eyedropper).
 
     Args:
         x: X coordinate
         y: Y coordinate
+        layer_id: Read a layer projection by ID. Defaults to the entire canvas.
     """
-    result = send_command("get_color_at", {"x": x, "y": y})
+    result = send_command("get_color_at", locals())
 
     if "error" in result:
         return f"Error: {result['error']}"
-    return f"Color at ({x}, {y}): {result.get('color', 'unknown')} (R:{result.get('r')}, G:{result.get('g')}, B:{result.get('b')})"
+    return f"Color at ({x}, {y}): {result.get('color', 'unknown')} (R:{result.get('r')}, G:{result.get('g')}, B:{result.get('b')} A:{result.get('a')})"
 
 
 @mcp.tool()
@@ -473,6 +476,56 @@ def krita_merge_down(layer_id: str) -> dict:
 def krita_delete_layer(layer_id: str) -> dict:
     """Remove a layer and all its descendants. Requires an explicit layer ID."""
     return _edit("delete_layer", **locals())
+
+
+@mcp.tool()
+def krita_get_selection(x: Optional[int] = None, y: Optional[int] = None) -> dict:
+    """Get selection bounds [x, y, width, height] and optional coverage at a pixel (0..255)."""
+    return _edit("get_selection", **locals())
+
+
+@mcp.tool()
+def krita_select(
+    shape: Literal["rectangle", "ellipse", "polygon", "alpha", "all"],
+    x: int = 0, y: int = 0, width: int = 0, height: int = 0,
+    points: Optional[list[list[float]]] = None, layer_id: Optional[str] = None,
+    mode: Literal["replace", "add", "subtract", "intersect", "xor"] = "replace",
+    feather: int = 0,
+) -> dict:
+    """Create or combine a native selection. Rectangle and ellipse use a bounding box.
+    Polygon takes three or more [x, y] points. Alpha uses a layer's projected opacity.
+    Feather is in pixels. Painting tools respect the resulting selection.
+    """
+    return _edit("select", **locals())
+
+
+@mcp.tool()
+def krita_modify_selection(
+    operation: Literal["clear", "invert", "grow", "shrink", "feather", "smooth", "border", "move"],
+    radius: int = 1, dx: int = 0, dy: int = 0,
+) -> dict:
+    """Edit the selection. Radius is 1..512 pixels. Move uses relative offsets.
+    Clear deselects the canvas without removing artwork.
+    """
+    return _edit("modify_selection", **locals())
+
+
+@mcp.tool()
+def krita_fill_selection(color: str = "#000000", layer_id: Optional[str] = None,
+                         opacity: float = 1.0, erase: bool = False) -> dict:
+    """Fill or erase selected pixels of an RGBA 8-bit paint layer. Requires a selection.
+    Use erase=True for transparency. Opacity is 0..1. Honors soft selection edges.
+    """
+    return _edit("fill_selection", **locals())
+
+
+@mcp.tool()
+def krita_selection_to_layer(layer_id: Optional[str] = None, name: Optional[str] = None,
+                             cut: bool = False) -> dict:
+    """Copy selected pixels into a new active layer above the source at the same coordinates.
+    Set cut=True to also erase the originals. A transform can then target the new layer.
+    """
+    return _edit("selection_to_layer", **locals())
 
 
 if __name__ == "__main__":

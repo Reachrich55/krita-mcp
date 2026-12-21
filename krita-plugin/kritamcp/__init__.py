@@ -9,6 +9,8 @@ from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import QApplication
 
 from . import layers
+from . import raster
+from . import selections
 from .bridge import Bridge, OUTPUT
 
 DOCUMENT_TOOLS = {
@@ -23,6 +25,11 @@ DOCUMENT_TOOLS = {
     "delete_layer": layers.delete_layer,
     "merge_down": layers.merge_down,
     "move_layer": layers.move_layer,
+    "get_selection": selections.get_selection,
+    "select": selections.select,
+    "modify_selection": selections.modify_selection,
+    "fill_selection": raster.fill_selection,
+    "selection_to_layer": raster.selection_to_layer,
 }
 
 
@@ -113,13 +120,6 @@ class KritaMCPExtension(Extension):
             return window.activeView()
         return None
 
-    def get_active_layer(self):
-        """Get active paint layer."""
-        doc = self.get_active_document()
-        if doc:
-            return doc.activeNode()
-        return None
-
     def cmd_new_canvas(self, params):
         """Create a new canvas."""
         width = params.get("width", 800)
@@ -201,291 +201,38 @@ class KritaMCPExtension(Extension):
 
         return {"status": "ok", "preset": preset_name, "size": size, "opacity": opacity}
 
-    def cmd_stroke(self, params):
-        """Paint a stroke along points using pixel-level drawing with soft edges."""
-        points = params.get("points", [])
-        brush_size = params.get("size", self.current_brush_size)
-        hardness = params.get("hardness", 0.5)  # 0.0 = very soft, 1.0 = hard edge
-        opacity = params.get("opacity", 1.0)
-
-        if len(points) < 2:
-            return {"error": "Need at least 2 points for a stroke"}
-
-        layer = self.get_active_layer()
-        if not layer:
-            return {"error": "No active layer"}
-
+    def paint_args(self, params):
         doc = self.get_active_document()
-        view = self.get_active_view()
+        if not doc:
+            raise ValueError("No active document")
+        kwargs = params.copy()
+        if kwargs.get("color") is None:
+            view = self.get_active_view()
+            if not view:
+                raise ValueError("No active view")
+            kwargs["color"] = view.foregroundColor().colorForCanvas(view.canvas())
+        return doc, kwargs
 
-        if not view:
-            return {"error": "No active view"}
-
-        # Get current foreground color
-        fg = view.foregroundColor()
-        qcolor = fg.colorForCanvas(view.canvas())
-        r, g, b = qcolor.red(), qcolor.green(), qcolor.blue()
-
-        width = doc.width()
-        height = doc.height()
-        radius = max(1, brush_size // 2)
-
-        # Calculate bounding box for all points plus brush radius
-        min_x = max(0, int(min(p[0] for p in points)) - radius - 2)
-        min_y = max(0, int(min(p[1] for p in points)) - radius - 2)
-        max_x = min(width, int(max(p[0] for p in points)) + radius + 2)
-        max_y = min(height, int(max(p[1] for p in points)) + radius + 2)
-
-        w = max_x - min_x
-        h = max_y - min_y
-
-        if w <= 0 or h <= 0:
-            return {"error": "Stroke out of bounds"}
-
-        # Get existing pixel data for the affected region
-        existing = layer.pixelData(min_x, min_y, w, h)
-        pixels = bytearray(existing)
-
-        import math
-
-        def draw_soft_circle(cx, cy, point_opacity=1.0):
-            """Draw a soft circle with falloff at canvas coordinates."""
-            for dy in range(-radius, radius + 1):
-                for dx in range(-radius, radius + 1):
-                    dist_sq = dx*dx + dy*dy
-                    if dist_sq <= radius*radius:
-                        px = int(cx) + dx - min_x
-                        py = int(cy) + dy - min_y
-                        if 0 <= px < w and 0 <= py < h:
-                            # Calculate distance from center (0.0 to 1.0)
-                            dist = math.sqrt(dist_sq) / radius if radius > 0 else 0
-
-                            # Apply hardness curve
-                            # hardness=1.0: sharp edge, hardness=0.0: gradual fade from center
-                            if hardness >= 1.0:
-                                alpha_factor = 1.0
-                            else:
-                                # Soft falloff: starts fading at hardness point
-                                if dist < hardness:
-                                    alpha_factor = 1.0
-                                else:
-                                    # Smooth falloff from hardness to edge
-                                    falloff = (dist - hardness) / (1.0 - hardness) if hardness < 1.0 else 0
-                                    alpha_factor = 1.0 - falloff
-
-                            final_alpha = int(255 * alpha_factor * opacity * point_opacity)
-
-                            if final_alpha > 0:
-                                idx = (py * w + px) * 4
-                                # Alpha blending with existing pixel
-                                existing_b = pixels[idx]
-                                existing_g = pixels[idx+1]
-                                existing_r = pixels[idx+2]
-                                existing_a = pixels[idx+3]
-
-                                # Simple alpha blend
-                                blend = final_alpha / 255.0
-                                new_r = int(existing_r * (1 - blend) + r * blend)
-                                new_g = int(existing_g * (1 - blend) + g * blend)
-                                new_b = int(existing_b * (1 - blend) + b * blend)
-                                new_a = max(existing_a, final_alpha)
-
-                                pixels[idx] = new_b
-                                pixels[idx+1] = new_g
-                                pixels[idx+2] = new_r
-                                pixels[idx+3] = new_a
-
-        def draw_line(x1, y1, x2, y2):
-            """Draw a line using interpolation with soft brush circles."""
-            dist = math.sqrt((x2 - x1)**2 + (y2 - y1)**2)
-            # More steps for smoother lines
-            steps = max(1, int(dist / max(1, radius / 3)))
-
-            for i in range(steps + 1):
-                t = i / steps if steps > 0 else 0
-                x = x1 + t * (x2 - x1)
-                y = y1 + t * (y2 - y1)
-                draw_soft_circle(x, y)
-
-        # Draw soft circles at each point and lines between them
-        for i in range(len(points)):
-            draw_soft_circle(points[i][0], points[i][1])
-            if i > 0:
-                draw_line(points[i-1][0], points[i-1][1], points[i][0], points[i][1])
-
-        layer.setPixelData(bytes(pixels), min_x, min_y, w, h)
-        doc.refreshProjection()
-
-        return {"status": "ok", "points_count": len(points), "hardness": hardness}
+    def cmd_stroke(self, params):
+        doc, kwargs = self.paint_args(params)
+        kwargs.setdefault("size", self.current_brush_size)
+        kwargs.setdefault("opacity", self.current_opacity)
+        result = raster.stroke(doc, **kwargs)
+        result["points_count"] = len(params["points"])
+        return result
 
     def cmd_fill(self, params):
-        """Fill a circular area with current color."""
-        x = params.get("x", 0)
-        y = params.get("y", 0)
-        radius = params.get("radius", 50)
-
-        layer = self.get_active_layer()
-        if not layer:
-            return {"error": "No active layer"}
-
-        doc = self.get_active_document()
-        view = self.get_active_view()
-
-        if not view:
-            return {"error": "No active view"}
-
-        # Get current foreground color
-        fg = view.foregroundColor()
-        qcolor = fg.colorForCanvas(view.canvas())
-        r, g, b = qcolor.red(), qcolor.green(), qcolor.blue()
-
-        # Paint a filled circle using pixel data
-        # Create a bounding box
-        x1 = max(0, x - radius)
-        y1 = max(0, y - radius)
-        x2 = min(doc.width(), x + radius)
-        y2 = min(doc.height(), y + radius)
-        w = x2 - x1
-        h = y2 - y1
-
-        if w <= 0 or h <= 0:
-            return {"error": "Fill area out of bounds"}
-
-        # Get existing pixel data
-        existing = layer.pixelData(x1, y1, w, h)
-        pixels = bytearray(existing)
-
-        # Draw circle
-        for py in range(h):
-            for px in range(w):
-                # Check if point is in circle
-                dx = (x1 + px) - x
-                dy = (y1 + py) - y
-                if dx*dx + dy*dy <= radius*radius:
-                    idx = (py * w + px) * 4
-                    pixels[idx] = b      # B
-                    pixels[idx+1] = g    # G
-                    pixels[idx+2] = r    # R
-                    pixels[idx+3] = 255  # A
-
-        layer.setPixelData(bytes(pixels), x1, y1, w, h)
-        doc.refreshProjection()
-
-        return {"status": "ok", "x": x, "y": y, "radius": radius}
+        doc, kwargs = self.paint_args(params)
+        radius = kwargs.pop("radius", 50)
+        if radius <= 0:
+            raise ValueError("Radius must be positive")
+        kwargs["x"] -= radius
+        kwargs["y"] -= radius
+        return raster.draw_shape(doc, shape="ellipse", width=2*radius, height=2*radius, **kwargs)
 
     def cmd_draw_shape(self, params):
-        """Draw a shape (rectangle, ellipse, line)."""
-        shape = params.get("shape", "rectangle")
-        x = params.get("x", 0)
-        y = params.get("y", 0)
-        width = params.get("width", 100)
-        height = params.get("height", 100)
-        fill = params.get("fill", True)
-
-        layer = self.get_active_layer()
-        if not layer:
-            return {"error": "No active layer"}
-
-        doc = self.get_active_document()
-        view = self.get_active_view()
-
-        if not view:
-            return {"error": "No active view"}
-
-        # Get current foreground color
-        fg = view.foregroundColor()
-        qcolor = fg.colorForCanvas(view.canvas())
-        r, g, b = qcolor.red(), qcolor.green(), qcolor.blue()
-
-        if shape == "line":
-            # Draw line using pixel data
-            x2 = params.get("x2", x + width)
-            y2 = params.get("y2", y + height)
-            line_width = params.get("line_width", 2)
-
-            # Calculate bounding box
-            x1_bound = max(0, int(min(x, x2)) - line_width)
-            y1_bound = max(0, int(min(y, y2)) - line_width)
-            x2_bound = min(doc.width(), int(max(x, x2)) + line_width)
-            y2_bound = min(doc.height(), int(max(y, y2)) + line_width)
-            w = x2_bound - x1_bound
-            h = y2_bound - y1_bound
-
-            if w > 0 and h > 0:
-                existing = layer.pixelData(x1_bound, y1_bound, w, h)
-                pixels = bytearray(existing)
-
-                # Draw line with thickness
-                dist = max(abs(x2 - x), abs(y2 - y))
-                steps = max(1, int(dist))
-                radius = max(1, line_width // 2)
-
-                for i in range(steps + 1):
-                    t = i / steps if steps > 0 else 0
-                    cx = x + t * (x2 - x)
-                    cy = y + t * (y2 - y)
-                    for dy in range(-radius, radius + 1):
-                        for dx in range(-radius, radius + 1):
-                            if dx*dx + dy*dy <= radius*radius:
-                                px = int(cx) + dx - x1_bound
-                                py = int(cy) + dy - y1_bound
-                                if 0 <= px < w and 0 <= py < h:
-                                    idx = (py * w + px) * 4
-                                    pixels[idx] = b
-                                    pixels[idx+1] = g
-                                    pixels[idx+2] = r
-                                    pixels[idx+3] = 255
-
-                layer.setPixelData(bytes(pixels), x1_bound, y1_bound, w, h)
-        elif shape == "rectangle" and fill:
-            # Draw filled rectangle using pixel data
-            x1 = max(0, int(x))
-            y1 = max(0, int(y))
-            x2 = min(doc.width(), int(x + width))
-            y2 = min(doc.height(), int(y + height))
-            w = x2 - x1
-            h = y2 - y1
-
-            if w > 0 and h > 0:
-                pixel_data = bytes([b, g, r, 255]) * (w * h)
-                layer.setPixelData(pixel_data, x1, y1, w, h)
-        elif shape == "ellipse" and fill:
-            # Draw filled ellipse using pixel data
-            cx = x + width / 2
-            cy = y + height / 2
-            rx = width / 2
-            ry = height / 2
-
-            x1 = max(0, int(x))
-            y1 = max(0, int(y))
-            x2 = min(doc.width(), int(x + width))
-            y2 = min(doc.height(), int(y + height))
-            w = x2 - x1
-            h = y2 - y1
-
-            if w > 0 and h > 0:
-                existing = layer.pixelData(x1, y1, w, h)
-                pixels = bytearray(existing)
-
-                for py in range(h):
-                    for px in range(w):
-                        # Check if point is in ellipse
-                        dx = (x1 + px - cx) / rx if rx > 0 else 0
-                        dy = (y1 + py - cy) / ry if ry > 0 else 0
-                        if dx*dx + dy*dy <= 1:
-                            idx = (py * w + px) * 4
-                            pixels[idx] = b
-                            pixels[idx+1] = g
-                            pixels[idx+2] = r
-                            pixels[idx+3] = 255
-
-                layer.setPixelData(bytes(pixels), x1, y1, w, h)
-        else:
-            return {"error": f"Shape '{shape}' with current options not supported"}
-
-        doc.refreshProjection()
-
-        return {"status": "ok", "shape": shape}
+        doc, kwargs = self.paint_args(params)
+        return raster.draw_shape(doc, **kwargs)
 
     def cmd_get_canvas(self, params):
         filename = params.get("filename", "canvas.png")
@@ -515,29 +262,10 @@ class KritaMCPExtension(Extension):
         return {"error": "Could not trigger redo"}
 
     def cmd_clear(self, params):
-        """Clear the canvas."""
-        layer = self.get_active_layer()
-        if not layer:
-            return {"error": "No active layer"}
-
         doc = self.get_active_document()
-
-        # Get canvas dimensions
-        width = doc.width()
-        height = doc.height()
-
-        # Clear by filling with background color
-        bg_color = params.get("color", "#1a1a2e")
-        color = QColor(bg_color)
-        r, g, b = color.red(), color.green(), color.blue()
-
-        # Fill entire layer with color
-        pixel_data = bytes([b, g, r, 255]) * (width * height)
-        layer.setPixelData(pixel_data, 0, 0, width, height)
-
-        doc.refreshProjection()
-
-        return {"status": "ok", "color": bg_color}
+        if not doc:
+            raise ValueError("No active document")
+        return raster.solid(doc, params.get("color", "#1a1a2e"), params.get("layer_id"))
 
     def cmd_save(self, params):
         """Save to specific path."""
@@ -569,11 +297,14 @@ class KritaMCPExtension(Extension):
         if not doc:
             return {"error": "No active document"}
 
-        # Get projection pixel data at point
-        layer = doc.rootNode()
+        if not selections.canvas(doc).contains(x, y):
+            raise ValueError("Point is outside the canvas")
+        layer_id = params.get("layer_id")
+        layer = layers.get_layer(doc, layer_id) if layer_id is not None else doc.rootNode()
+        if (layer.colorModel(), layer.colorDepth()) != ("RGBA", "U8"):
+            raise ValueError("Eyedropper requires an RGBA 8-bit projection")
         pixel_data = bytes(layer.projectionPixelData(x, y, 1, 1))
-
-        if len(pixel_data) >= 4:
+        if len(pixel_data) == 4:
             # RGBA
             b, g, r, a = pixel_data[0], pixel_data[1], pixel_data[2], pixel_data[3]
             hex_color = "#{:02x}{:02x}{:02x}".format(r, g, b)
