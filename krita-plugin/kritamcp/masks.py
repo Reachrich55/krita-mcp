@@ -4,7 +4,7 @@ from krita import Krita, Selection
 from PyQt5.QtCore import QUuid
 from PyQt5.QtGui import QColor, QImage, QPainter
 
-from . import layers, raster, selections
+from . import layers, raster, selections, transforms
 
 PIXEL_MASKS = ("transparencymask", "selectionmask", "filtermask")
 SUPPORTED = PIXEL_MASKS + ("transformmask",)
@@ -66,7 +66,9 @@ def describe(mask):
         "layer_id": layers._layer_id(mask.parentNode()),
         "visible": mask.visible(), "locked": mask.locked(),
     }
-    if mask.type() == "filtermask":
+    if mask.type() == "transformmask":
+        info.update(transforms.info(mask))
+    elif mask.type() == "filtermask":
         f = mask.filter()
         info["effect"] = next((k for k, v in FILTERS.items() if v == f.name()), f.name())
         if info["effect"] in ("blur", "hsl"):
@@ -238,3 +240,38 @@ def edit_mask(doc, mask_id, operation, value=255, points=None, size=20, hardness
             doc.setModified(True)
             doc.refreshProjection()
     return {"id": layers._layer_id(mask), "bounds": list(area.getRect())}
+
+
+def transform_layer(doc, layer_id=None, mask_id=None, name=None, **parameters):
+    """Create a transform mask or replace an existing static mask's parameters."""
+    if mask_id is not None:
+        mask = resolve(doc, mask_id, editing=True)
+        transforms.check_editable(mask)
+        layer = mask.parentNode()
+        if layer_id is not None and layer != layers.get_layer(doc, layer_id):
+            raise ValueError("The transform mask belongs to another layer")
+    else:
+        layer = layers.get_layer(doc, layer_id, editing=True)
+    label = layers._name(name) if name is not None else "Transform"
+    template = doc.createTransformMask(label)
+    if not template or not hasattr(template, "fromXML"):
+        raise RuntimeError("This Krita version does not support editable transform masks")
+    xml = transforms.build(template, layer.bounds(), **parameters)
+    if mask_id is None:
+        mask = template
+        attach(doc, layer, mask)
+    try:
+        if not mask.fromXML(xml):
+            raise RuntimeError("Krita rejected the transform parameters")
+        doc.waitForDone()
+        if name is not None:
+            mask.setName(name)
+        doc.setModified(True)
+        doc.refreshProjection()
+        doc.waitForDone()
+    except Exception:
+        if mask_id is None:
+            mask.remove()
+            doc.refreshProjection()
+        raise
+    return describe(mask)

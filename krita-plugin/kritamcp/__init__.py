@@ -38,6 +38,7 @@ DOCUMENT_TOOLS = {
     "edit_mask": masks.edit_mask,
     "mask_to_selection": masks.mask_to_selection,
     "delete_mask": masks.delete_mask,
+    "transform_layer": masks.transform_layer,
 }
 
 

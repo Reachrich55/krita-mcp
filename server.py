@@ -601,5 +601,25 @@ def krita_delete_mask(mask_id: str) -> dict:
     return _edit("delete_mask", **locals())
 
 
+@mcp.tool()
+def krita_transform_layer(
+    layer_id: Optional[str] = None, mask_id: Optional[str] = None, name: Optional[str] = None,
+    dx: float = 0, dy: float = 0, scale_x: float = 1, scale_y: float = 1,
+    rotation: float = 0, shear_x: float = 0, shear_y: float = 0,
+    pivot_x: Optional[float] = None, pivot_y: Optional[float] = None,
+    corners: Optional[list[list[float]]] = None,
+    interpolation: Literal["Bicubic", "Bilinear", "NearestNeighbor", "Lanczos3"] = "Bicubic",
+) -> dict:
+    """Transform an entire layer non-destructively using a native transform mask.
+    By default creates a new mask. Pass its ID as mask_id to replace its entire transform
+    with absolute parameters. Read parameters using krita_get_mask and reuse them for edits.
+    Scale factors can be negative to mirror. Shears are factors, rotation is clockwise degrees,
+    dx/dy are pixels. Pivot defaults to the original layer bounds center. Alternatively, use only
+    corners for perspective: destination [x,y] pairs in top-left, top-right, bottom-right,
+    bottom-left order. Use krita_selection_to_layer first to transform only selected pixels.
+    """
+    return _edit("transform_layer", **locals())
+
+
 if __name__ == "__main__":
     mcp.run()
