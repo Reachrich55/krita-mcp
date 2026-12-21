@@ -1,11 +1,10 @@
 """Krita MCP extension. Only the commands registered below are exposed."""
 
-import os
 from pathlib import Path
 
 from krita import Extension, InfoObject, Krita, ManagedColor
 from PyQt5.QtCore import QTimer
-from PyQt5.QtGui import QColor
+from PyQt5.QtGui import QPainterPath
 from PyQt5.QtWidgets import QApplication
 
 from . import layers
@@ -55,6 +54,7 @@ class KritaMCPExtension(Extension):
             "set_color": self.cmd_set_color,
             "set_brush": self.cmd_set_brush,
             "stroke": self.cmd_stroke,
+            "native_stroke": self.cmd_native_stroke,
             "fill": self.cmd_fill,
             "draw_shape": self.cmd_draw_shape,
             "get_canvas": self.cmd_get_canvas,
@@ -130,37 +130,39 @@ class KritaMCPExtension(Extension):
         return None
 
     def cmd_new_canvas(self, params):
-        """Create a new canvas."""
-        width = params.get("width", 800)
-        height = params.get("height", 600)
-        name = params.get("name", "New Canvas")
-        bg_color = params.get("background", "#1a1a2e")
-
+        width, height = params.get("width", 800), params.get("height", 600)
+        if (any(type(n) is not int or not 1 <= n <= 65536 for n in (width, height))
+                or width * height > 134217728):
+            raise ValueError("Use 1..65536 pixels per side and at most 134217728 pixels in total")
+        name = layers._name(params.get("name", "New Canvas"))
+        color = raster.color_for(params.get("background", "#1a1a2e"))
         app = Krita.instance()
-
-        # Create document with background color
-        doc = app.createDocument(width, height, name, "RGBA", "U8", "", 120.0)
-
         window = app.activeWindow()
-        if window:
-            window.addView(doc)
-
-        # Create a paint layer
-        root = doc.rootNode()
-        layer = doc.createNode("paint", "paintlayer")
-        root.addChildNode(layer, None)
+        if not window:
+            raise ValueError("No active window")
+        doc = app.createDocument(width, height, name, "RGBA", "U8", "", 120.0)
+        if not doc:
+            raise RuntimeError("Krita could not create the document")
+        try:
+            root = doc.rootNode()
+            if color.alpha() < 255:
+                for base in root.childNodes():
+                    base.setVisible(False)
+            layer = doc.createNode("paint", "paintlayer")
+            pixel = bytes((color.blue(), color.green(), color.red(), color.alpha()))
+            if color.alpha():
+                for tile in selections.tiles(selections.canvas(doc)):
+                    if not layer.setPixelData(pixel * (tile[2] * tile[3]), *tile):
+                        raise RuntimeError("Could not initialize the canvas")
+            if not root.addChildNode(layer, None):
+                raise RuntimeError("Could not attach the paint layer")
+            doc.refreshProjection()
+            if not window.addView(doc):
+                raise RuntimeError("Could not open the canvas view")
+        except Exception:
+            doc.close()
+            raise
         doc.setActiveNode(layer)
-
-        # Fill background using pixel data
-        color = QColor(bg_color)
-        r, g, b = color.red(), color.green(), color.blue()
-
-        # Create pixel data for entire canvas (BGRA format)
-        pixel_data = bytes([b, g, r, 255]) * (width * height)
-        layer.setPixelData(pixel_data, 0, 0, width, height)
-
-        doc.refreshProjection()
-
         return {"status": "ok", "width": width, "height": height, "name": name}
 
     def cmd_set_color(self, params):
@@ -171,7 +173,7 @@ class KritaMCPExtension(Extension):
         if not view:
             return {"error": "No active view"}
 
-        color = QColor(color_hex)
+        color = raster.color_for(color_hex)
         mc = ManagedColor.fromQColor(color, view.canvas())
         view.setForeGroundColor(mc)
 
@@ -187,14 +189,15 @@ class KritaMCPExtension(Extension):
         if not view:
             return {"error": "No active view"}
 
+        if size is not None and not 0 < size <= 4096:
+            raise ValueError("Use positive brush size up to 4096")
+        if opacity is not None and not 0 <= opacity <= 1:
+            raise ValueError("Opacity must be between 0 and 1")
         if preset_name:
-            # Find brush preset
+            # Prefer an exact preset when names overlap.
             presets = Krita.instance().resources("preset")
-            found = None
-            for name, preset in presets.items():
-                if preset_name.lower() in name.lower():
-                    found = preset
-                    break
+            found = presets.get(preset_name) or next(
+                (v for k, v in presets.items() if preset_name.casefold() in k.casefold()), None)
             if found:
                 view.setCurrentBrushPreset(found)
             else:
@@ -206,7 +209,7 @@ class KritaMCPExtension(Extension):
 
         if opacity is not None:
             self.current_opacity = opacity
-            # Opacity is set per-stroke, store for later
+            view.setPaintingOpacity(opacity)
 
         return {"status": "ok", "preset": preset_name, "size": size, "opacity": opacity}
 
@@ -214,7 +217,8 @@ class KritaMCPExtension(Extension):
         doc = self.get_active_document()
         if not doc:
             raise ValueError("No active document")
-        kwargs = params.copy()
+        doc.waitForDone()
+        kwargs = {k: v for k, v in params.items() if v is not None}
         if kwargs.get("color") is None:
             view = self.get_active_view()
             if not view:
@@ -230,14 +234,75 @@ class KritaMCPExtension(Extension):
         result["points_count"] = len(params["points"])
         return result
 
+    def cmd_native_stroke(self, params):
+        """Use the view's actual preset, restoring temporary overrides on exit."""
+        doc, view = self.get_active_document(), self.get_active_view()
+        if not doc or not view:
+            raise ValueError("A document with an active view is required")
+        doc.waitForDone()
+        mask_id, layer_id = params.get("mask_id"), params.get("layer_id")
+        if mask_id is not None:
+            if layer_id is not None:
+                raise ValueError("Choose a layer or a mask, not both")
+            node = masks.resolve(doc, mask_id, editing=True)
+            if node.type() not in masks.PIXEL_MASKS:
+                raise ValueError("Choose a grayscale mask")
+        else:
+            node = layers.get_layer(doc, layer_id, editing=True)
+            if node.type() != "paintlayer":
+                raise ValueError("Choose a paint layer")
+        if not hasattr(node, "paintPath") or node.paintAbility() != "PAINT":
+            raise ValueError("Krita cannot use this brush on the target")
+        points = selections.points_to_polygon(params["points"], 2)
+        size, opacity = params.get("size"), params.get("opacity")
+        erase = params.get("erase", False)
+        if size is not None and not 0 < size <= 4096:
+            raise ValueError("Use positive brush size up to 4096")
+        if opacity is not None and not 0 <= opacity <= 1:
+            raise ValueError("Opacity must be between 0 and 1")
+        if erase and node.type() == "paintlayer" and node.alphaLocked():
+            raise ValueError("Unlock pixel alpha before erasing")
+        path = QPainterPath(points[0])
+        for i in range(1, len(points)):
+            path.lineTo(points[i])
+        if path.isEmpty():
+            raise ValueError("A native stroke needs at least two distinct points")
+
+        color = params.get("color")
+        original = view.foregroundColor()
+        old_size, old_opacity, old_erase = view.brushSize(), view.paintingOpacity(), view.eraserMode()
+        try:
+            if color is not None:
+                view.setForeGroundColor(ManagedColor.fromQColor(raster.color_for(color), view.canvas()))
+            if old_erase != erase:
+                view.setEraserMode(erase)
+            if size is not None:
+                view.setBrushSize(size)
+            if opacity is not None:
+                view.setPaintingOpacity(opacity)
+            node.paintPath(path, "ForegroundColor", "None")
+            doc.waitForDone()
+            doc.refreshProjection()
+        finally:
+            if old_erase != erase:
+                view.setEraserMode(old_erase)
+            if color is not None:
+                view.setForeGroundColor(original)
+            if size is not None:
+                view.setBrushSize(old_size)
+            if opacity is not None:
+                view.setPaintingOpacity(old_opacity)
+        return {"id": layers._layer_id(node), "preset": view.currentBrushPreset().name(),
+                "points_count": len(points)}
+
     def cmd_fill(self, params):
         doc, kwargs = self.paint_args(params)
         radius = kwargs.pop("radius", 50)
-        if radius <= 0:
-            raise ValueError("Radius must be positive")
+        if not 0 < radius <= 65536:
+            raise ValueError("Use a radius between 1 and 65536")
         kwargs["x"] -= radius
         kwargs["y"] -= radius
-        return raster.draw_shape(doc, shape="ellipse", width=2*radius, height=2*radius, **kwargs)
+        return raster.draw_shape(doc, shape="ellipse", width=2 * radius, height=2 * radius, **kwargs)
 
     def cmd_draw_shape(self, params):
         doc, kwargs = self.paint_args(params)
@@ -252,35 +317,39 @@ class KritaMCPExtension(Extension):
         OUTPUT.mkdir(parents=True, exist_ok=True)
         return self.cmd_save({"path": str(OUTPUT / filename)})
 
+    def _history(self, action_id):
+        doc = self.get_active_document()
+        if not doc:
+            raise ValueError("No active document")
+        doc.waitForDone()
+        action = Krita.instance().action(action_id)
+        if not action or not action.isEnabled():
+            raise ValueError("No available Krita history step")
+        action.trigger()
+        doc.waitForDone()
+        return {"status": "ok"}
+
     def cmd_undo(self, params):
-        """Undo last action."""
-        app = Krita.instance()
-        action = app.action('edit_undo')
-        if action:
-            action.trigger()
-            return {"status": "ok"}
-        return {"error": "Could not trigger undo"}
+        return self._history("edit_undo")
 
     def cmd_redo(self, params):
-        """Redo last undone action."""
-        app = Krita.instance()
-        action = app.action('edit_redo')
-        if action:
-            action.trigger()
-            return {"status": "ok"}
-        return {"error": "Could not trigger redo"}
+        return self._history("edit_redo")
 
     def cmd_clear(self, params):
         doc = self.get_active_document()
         if not doc:
             raise ValueError("No active document")
-        return raster.solid(doc, params.get("color", "#1a1a2e"), params.get("layer_id"))
+        doc.waitForDone()
+        return raster.solid(doc, params.get("color", "#1a1a2e"), params.get("layer_id"),
+                            erase=params.get("erase", False))
 
     def cmd_save(self, params):
         """Save to specific path."""
         filepath = params.get("path")
-        if not filepath:
-            return {"error": "No path specified"}
+        if not filepath or not Path(filepath).is_absolute() or Path(filepath).as_posix().startswith("//"):
+            raise ValueError("Provide an absolute local export path")
+        if not Path(filepath).parent.is_dir() or not Path(filepath).suffix:
+            raise ValueError("Choose an existing directory and include a filename extension")
 
         doc = self.get_active_document()
         if not doc:
@@ -306,6 +375,7 @@ class KritaMCPExtension(Extension):
         if not doc:
             return {"error": "No active document"}
 
+        doc.waitForDone()
         if not selections.canvas(doc).contains(x, y):
             raise ValueError("Point is outside the canvas")
         layer_id = params.get("layer_id")
@@ -338,27 +408,27 @@ class KritaMCPExtension(Extension):
         return {"status": "ok", "brushes": brush_list, "count": len(brush_list)}
 
     def cmd_open_file(self, params):
-        """Open an existing file in Krita."""
-        filepath = params.get("path")
-        if not filepath:
-            return {"error": "No path specified"}
-
-        if not os.path.exists(filepath):
-            return {"error": f"File not found: {filepath}"}
-
+        filepath = Path(params.get("path", ""))
+        if not filepath.is_absolute() or filepath.as_posix().startswith("//") or not filepath.is_file():
+            raise ValueError("Provide an existing absolute local file path")
         app = Krita.instance()
-
-        # Open the document
-        doc = app.openDocument(filepath)
-        if not doc:
-            return {"error": f"Failed to open: {filepath}"}
-
-        # Add view to active window
         window = app.activeWindow()
-        if window:
-            window.addView(doc)
-
-        return {"status": "ok", "path": filepath, "name": doc.name(), "width": doc.width(), "height": doc.height()}
+        if not window:
+            raise ValueError("No active window")
+        batch = app.batchmode()
+        try:
+            app.setBatchmode(True)
+            doc = app.openDocument(filepath.as_posix())
+        finally:
+            app.setBatchmode(batch)
+        if not doc:
+            raise RuntimeError(f"Failed to open: {filepath}")
+        doc.waitForDone()
+        if not window.addView(doc):
+            doc.close()
+            raise RuntimeError("Krita could not display the document")
+        return {"status": "ok", "path": str(filepath), "name": doc.name(),
+                "width": doc.width(), "height": doc.height()}
 
 
 # Register the extension

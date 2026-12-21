@@ -72,7 +72,7 @@ def krita_new_canvas(
         width: Canvas width in pixels (default 800)
         height: Canvas height in pixels (default 600)
         name: Document name
-        background: Background color as hex (default dark blue)
+        background: Hex color, #AARRGGBB or "transparent" (default dark blue)
     """
     result = send_command("new_canvas", {
         "width": width,
@@ -118,7 +118,7 @@ def krita_set_brush(
     params = {}
     if preset:
         params["preset"] = preset
-    if size:
+    if size is not None:
         params["size"] = size
     if opacity is not None:
         params["opacity"] = opacity
@@ -134,14 +134,15 @@ def krita_set_brush(
 def krita_stroke(points: list[list[int]], pressure: float = 1.0, layer_id: Optional[str] = None,
                  color: Optional[str] = None, hardness: float = 0.5) -> str:
     """
-    Paint a stroke through a series of points.
+    Paint a raster stroke, respecting selection and alpha lock. Direct pixel writes have no
+    native undo step. Use krita_native_stroke for the brush engine and native history.
 
     Args:
         points: List of [x, y] coordinate pairs, e.g., [[100, 100], [150, 120], [200, 150]]
         layer_id: Optional target paint layer ID. Defaults to the active layer.
         color: Optional hex color override.
         hardness: Edge hardness (0 soft, 1 sharp).
-        pressure: Brush pressure (0.0 to 1.0, affects stroke thickness/opacity)
+        pressure: Brush pressure (greater than 0 and at most 1, affects thickness and opacity)
     """
     if len(points) < 2:
         return "Error: Need at least 2 points for a stroke"
@@ -154,6 +155,20 @@ def krita_stroke(points: list[list[int]], pressure: float = 1.0, layer_id: Optio
     if "error" in result:
         return f"Error: {result['error']}"
     return f"Stroke painted with {len(points)} points"
+
+
+@mcp.tool()
+def krita_native_stroke(
+    points: list[list[float]], layer_id: Optional[str] = None, mask_id: Optional[str] = None,
+    color: Optional[str] = None, size: Optional[float] = None, opacity: Optional[float] = None,
+    erase: bool = False,
+) -> dict:
+    """Paint an undoable path using Krita's current brush preset and selection.
+    Provide two or more distinct [x, y] points. Target a paint layer (active by default)
+    or a grayscale mask. Use black or white on masks. Color, size in pixels and opacity
+    (0..1) temporarily override the brush for this stroke. Set erase to remove paint.
+    """
+    return _edit("native_stroke", **locals())
 
 
 @mcp.tool()
@@ -238,7 +253,7 @@ def krita_get_canvas(filename: str = "canvas.png") -> str:
 
 @mcp.tool()
 def krita_undo() -> str:
-    """Undo the last action."""
+    """Undo a Krita history step. Direct raster writes and layer reordering have no such step."""
     result = send_command("undo", {})
 
     if "error" in result:
@@ -248,7 +263,7 @@ def krita_undo() -> str:
 
 @mcp.tool()
 def krita_redo() -> str:
-    """Redo the last undone action."""
+    """Redo a previously undone Krita history step."""
     result = send_command("redo", {})
 
     if "error" in result:
@@ -257,19 +272,21 @@ def krita_redo() -> str:
 
 
 @mcp.tool()
-def krita_clear(color: str = "#1a1a2e", layer_id: Optional[str] = None) -> str:
+def krita_clear(color: str = "#1a1a2e", layer_id: Optional[str] = None,
+                erase: bool = False) -> str:
     """
     Fill the target paint layer with a solid color, respecting the selection.
 
     Args:
         color: Color to fill canvas with (default dark blue)
         layer_id: Target paint layer ID. Defaults to active.
+        erase: Clear pixels to transparency instead of painting a solid color.
     """
     result = send_command("clear", locals())
 
     if "error" in result:
         return f"Error: {result['error']}"
-    return f"Paint area filled with {color}"
+    return "Paint area erased" if erase else f"Paint area filled with {color}"
 
 
 @mcp.tool()
@@ -579,6 +596,7 @@ def krita_edit_mask(
     hardness: float = 0.5, opacity: float = 1.0, respect_selection: bool = True,
 ) -> dict:
     """Paint a transparency, selection or filter mask with gray values 0..255.
+    This writes pixels directly. Save a copy first if you need to revert the edit.
     Brush takes [x,y] points, diameter in pixels and hardness 0..1. Opacity is 0..1.
     Fill, invert and brush respect the current selection by default. Set respect_selection
     to false to ignore it. Replace_from_selection replaces coverage across the whole canvas.
