@@ -161,11 +161,13 @@ krita_create_mask    {"layer_id":"SOURCE_ID","kind":"filter","effect":"blur","se
 
 ## 编辑限制与恢复
 
-- 选区支持替换、相加、相减、相交和异或，分别对应 `replace`、`add`、`subtract`、`intersect` 和 `xor`。如果运算结果为空，原选区会保留。用 `krita_modify_selection` 的 `clear` 操作取消选区。
-- 直接像素绘制、像素提取和取色要求 8 位 RGBA。按透明度创建选区支持 8 位及 16 位 RGB 和灰度图像，取样发生在蒙版生效之后、应用图层不透明度之前。
-- `krita_native_stroke` 使用 Krita 当前的笔刷预设，支持原生撤销。包括 `krita_edit_mask` 在内的直接像素写入没有独立的撤销步骤，撤销可能影响更早的操作。重要编辑前建议复制图层或另存一份 `.kra` 工程。
-- 图层移动和排序会返回还原参数。需要恢复时，请在继续修改图层结构前使用这些参数。
-- 变换工具支持静态自由变换和四点透视蒙版，保留原始图层像素。动画、网格、笼形和液化变换请在 Krita 界面中编辑。
+| 操作 | 限制与恢复方法 |
+| --- | --- |
+| 像素格式 | 在图层上直接绘制像素、提取选区内容和取色都要求 8 位 RGBA。按透明度创建选区仅支持 8 位或 16 位的 RGB 或灰度图层。 |
+| 空选区 | 如果运算结果为空，工具会报错并保留原选区。要取消选区，请调用 `krita_modify_selection` 并传入 `operation="clear"`。 |
+| 撤销 | `krita_undo` 会跳过直接写入像素的操作（包括 `krita_edit_mask`），可能撤销更早的编辑。建议先复制图层。如需撤销笔画，请用 `krita_native_stroke` 绘制。 |
+| 图层顺序 | 如需还原，请在再次改动图层结构前重新调用原工具。`krita_move_layer` 使用返回的 `restore` 参数，`krita_reorder_layers` 使用回复中给出的还原参数。 |
+| 变换蒙版 | 对于带动画的变换蒙版和其他不支持的变换，`krita_get_mask` 返回的 `parameters` 为 `null`。请在 Krita 中编辑这些变换。 |
 
 ## 环境变量
 

@@ -107,11 +107,13 @@ krita_update_mask         {"mask_id":"TRANSFORM_ID","visible":false}
 
 ## Editing limits and recovery
 
-- Selections support replace, add, subtract, intersect and xor. An empty result leaves the previous selection intact. Use `krita_modify_selection` with `operation="clear"` to deselect.
-- Direct raster painting, extracting pixels and the eyedropper require RGBA 8-bit data. Selecting projected alpha supports 8- and 16-bit RGB and grayscale. Alpha is sampled before the layer opacity slider.
-- The native brush uses the current Krita preset. The direct raster tools use Qt. Direct pixel writes, including `krita_edit_mask`, have no independent Krita history step. Undo can affect an earlier action. Duplicate a layer or save a separate `.kra` before destructive edits.
-- Move and reorder return arguments for restoring the previous arrangement. Reapply those arguments before making further structural changes. Layer stack positions start at 0 at the top.
-- The transform editor targets static free and four-point perspective masks. It preserves the underlying layer pixels. Use the Krita UI for animated, mesh, cage and liquify transforms.
+| Operation | Limit or recovery step |
+| --- | --- |
+| Pixel formats | Direct raster painting on layers, selection extraction and color sampling require 8-bit RGBA. Alpha selections require 8- or 16-bit RGB or grayscale. |
+| Empty selections | An empty result raises an error and preserves the previous selection. To deselect, call `krita_modify_selection` with `operation="clear"`. |
+| Undo | `krita_undo` skips direct pixel writes, including `krita_edit_mask`, and may undo an earlier edit. Duplicate the layer first or use `krita_native_stroke` for undoable strokes. |
+| Layer order | To restore the previous order, rerun the same tool before making other structural changes. Use the `restore` arguments from `krita_move_layer` or the arguments in the `krita_reorder_layers` reply. |
+| Transform masks | For animated and other unsupported transforms, `krita_get_mask` returns `null` for `parameters`. Edit those masks in Krita. |
 
 ## Configuration
 
