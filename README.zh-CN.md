@@ -54,67 +54,6 @@ python -m venv .venv
 
 更新时请同步替换插件和服务端。重新连接 MCP 服务后，调用 `krita_health` 检查连接和版本。版本 1.0.0 已在 Windows、Krita 5.3.5、Python 3.12、FastMCP 4.2.10 和 httpx 0.29.0 的组合下验证。
 
-## 常用工作流程
-
-先调用 `krita_document_info` 确认活动文档，再调用 `krita_list_layers` 查找图层 ID。图层名称可能重复，操作时请使用当前文档返回的 ID。坐标以画布左上角为原点，向右、向下为正，单位为像素。边界用 `[x, y, 宽度, 高度]` 表示。
-
-下面每行包含工具名和 JSON 参数。请把示例中的 `GROUP_ID`、`SOURCE_ID`、`CUTOUT_ID`、`TRANSFORM_ID` 和 `MASK_ID` 换成对应步骤返回的实际 ID。
-
-### 创建图层组并调整堆叠位置
-
-```text
-krita_list_layers   {"recursive":true}
-krita_create_layer  {"name":"人物","kind":"group"}
-krita_create_layer  {"name":"上色","group_id":"GROUP_ID"}
-krita_update_layer  {"layer_id":"SOURCE_ID","opacity":0.8,"blend_mode":"multiply"}
-```
-
-`krita_move_layer` 移动的是图层在列表中的位置，`index=0` 表示最上层。省略 `group_id` 会把图层移到文档顶层。若要移动画布里的图像内容，请使用 `krita_transform_layer`。
-
-### 将选区复制到新图层
-
-```text
-krita_select              {"shape":"ellipse","x":40,"y":20,"width":200,"height":140,"feather":3}
-krita_selection_to_layer  {"layer_id":"SOURCE_ID","name":"局部副本"}
-krita_modify_selection    {"operation":"clear"}
-```
-
-默认复制绘画图层的原始像素。`cut=true` 会同时擦除源图层中的选中像素。若要复制应用蒙版或变换后的画面，或复制组内合成结果，请用 `projected=true`。此模式只支持复制。`krita_get_selection` 可以读取指定坐标的选中程度，取值为 0 到 255。
-
-### 自由变换与四点透视
-
-```text
-krita_transform_layer  {"layer_id":"CUTOUT_ID","dx":40,"rotation":15}
-krita_get_mask         {"mask_id":"TRANSFORM_ID"}
-krita_transform_layer  {"mask_id":"TRANSFORM_ID","corners":[[80,40],[330,60],[300,230],[50,210]]}
-krita_update_mask      {"mask_id":"TRANSFORM_ID","visible":false}
-```
-
-首次调用创建变换蒙版，返回的 `id` 是蒙版 ID。传入 `mask_id` 会用完整的绝对参数替换现有变换，省略它会创建新的蒙版。只想调整一项时，先读取 `parameters`，修改后连同 `mask_id` 一起传回。隐藏或删除变换蒙版即可看到原始像素。
-
-- 正角度表示顺时针旋转，负缩放系数可翻转图像。默认围绕原图层内容的中心变换，也可以指定 `pivot_x` 和 `pivot_y`。`shear_x` 和 `shear_y` 是错切系数。
-- 四点透视使用 `corners` 单独指定目标四角，依次对应左上、右上、右下、左下，须组成凸四边形。
-
-### 保存、恢复选区并编辑蒙版
-
-```text
-krita_select             {"shape":"alpha","layer_id":"SOURCE_ID"}
-krita_create_mask        {"layer_id":"SOURCE_ID","kind":"selection","source":"selection","name":"轮廓"}
-krita_modify_selection   {"operation":"clear"}
-krita_mask_to_selection  {"mask_id":"MASK_ID"}
-```
-
-用 `krita_list_masks` 获取图层上的蒙版 ID。透明度蒙版中白色显示、黑色隐藏，灰度控制可见程度。滤镜蒙版用相同的灰度范围控制滤镜强度。下面的 `MASK_ID` 指新建的透明度蒙版。
-
-```text
-krita_create_mask    {"layer_id":"SOURCE_ID","kind":"transparency","source":"white"}
-krita_native_stroke  {"mask_id":"MASK_ID","color":"#000000","points":[[35,50],[95,110]],"size":24}
-krita_edit_mask      {"mask_id":"MASK_ID","operation":"fill","value":128,"respect_selection":false}
-krita_create_mask    {"layer_id":"SOURCE_ID","kind":"filter","effect":"blur","settings":{"radius":5}}
-```
-
-`krita_edit_mask` 的填充、反相和画笔操作默认受活动选区约束。`respect_selection=false` 可忽略选区。`replace_from_selection` 会用当前选区替换整个画布范围内的蒙版内容。
-
 ## 工具列表
 
 | 工具 | 用途 |

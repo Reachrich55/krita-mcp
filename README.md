@@ -42,25 +42,6 @@ An example MCP client configuration on Windows follows. Replace both paths with 
 
 Use `krita_health` to check the connection. Version 1.0.0 was exercised on Windows with Krita 5.3.5, Python 3.12, FastMCP 4.2.10 and httpx 0.29.0. The server and the Krita plugin must be updated together.
 
-## Layer and mask workflow
-
-Start with `krita_document_info` and `krita_list_layers`. Use IDs from the current document, especially when names repeat. Positions and sizes are in canvas pixels. The origin is at the upper left. Bounds use `[x, y, width, height]`. Each line below gives a tool name and its JSON arguments.
-
-```text
-krita_list_layers         {"recursive":true}
-krita_select              {"shape":"ellipse","x":40,"y":20,"width":200,"height":140,"feather":3}
-krita_selection_to_layer  {"layer_id":"SOURCE_ID","name":"Cutout"}
-krita_modify_selection    {"operation":"clear"}
-krita_transform_layer     {"layer_id":"CUTOUT_ID","dx":40,"rotation":15}
-krita_update_mask         {"mask_id":"TRANSFORM_ID","visible":false}
-```
-
-- Use the returned cutout layer ID for `CUTOUT_ID`. A new transform returns a **mask ID** for `TRANSFORM_ID`. Hiding or removing it reveals the original pixels.
-- Passing `mask_id` to `krita_transform_layer` replaces that mask's settings. Read `parameters` with `krita_get_mask` first to retain the other values. Omitting the ID creates another transform mask.
-- Scale factors may be negative to flip an axis. Positive angles rotate clockwise around the original content center or an explicit pivot. For perspective, provide only `corners` in top-left, top-right, bottom-right, bottom-left order, forming a convex quadrilateral.
-- For a reusable selection, create a mask with `kind="selection"` and `source="selection"`. Restore it with `krita_mask_to_selection`. White means full coverage and black means none.
-- A projected copy includes the effects of attached masks. A raw copy reads the paint layer's original pixels. Only raw copies support `cut=true`.
-
 ## Tool reference
 
 | Tool | Purpose |
