@@ -2,7 +2,7 @@
 
 Control a running [Krita](https://krita.org/) desktop from an MCP client. The `dev` branch includes 40 tools for painting, layer management, selections, masks, non-destructive transforms and file export.
 
-[中文使用手册](krita-plugin/kritamcp/Manual.html) · [Layer and mask workflow](#layer-and-mask-workflow) · [Tool reference](#tool-reference)
+[![English](https://img.shields.io/badge/English-2563EB?style=flat-square)](README.md) [![简体中文](https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0F766E?style=flat-square)](README.zh-CN.md)
 
 ## Setup
 
